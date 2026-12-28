@@ -7,10 +7,8 @@
   <meta name="author" content="Marvin Frommhold">
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
-    integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="" />
-  <link rel="stylesheet"
-    href="https://rawcdn.githack.com/antoniovlx/leaflet-calendar/251d645b2b852ff86cc4b66d4b1d4a4866827efa/css/leaflet-calendar.css" />
+  <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@4.1.2/dist/maplibre-gl.css"
+    crossorigin="anonymous" />
   <style>
     body {
       padding: 0;
@@ -28,39 +26,44 @@
       position: fixed;
       bottom: 10px;
       right: -10px;
+      z-index: 1;
     }
 
     .lab-logo {
       width: 100px;
     }
 
-    .leaflet-control-zoom {
-      box-shadow: 0 1px 5px rgba(0, 0, 0, 0.5) !important;
-      border: none !important;
-    }
-
-    [type="date"] {
-      background: none;
+    #date-picker {
+      position: absolute;
+      top: 10px;
+      left: 10px;
+      z-index: 1;
     }
 
     #input-control-date-picker {
+      background-color: white;
+      border: none;
+      border-radius: 4px;
       box-shadow: 0 1px 5px rgba(0, 0, 0, 0.2);
-    }
-
-    .back-icon,
-    .next-icon {
-      background-color: unset;
+      padding: 6px;
+      font-size: 14px;
     }
   </style>
 </head>
 
 <body>
-  <div id="map" />
+  <div id="map"></div>
 
-  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
-    integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
-  <script
-    src="https://rawcdn.githack.com/antoniovlx/leaflet-calendar/251d645b2b852ff86cc4b66d4b1d4a4866827efa/js/leaflet-calendar.js"></script>
+  <div id="date-picker">
+    <input type="date" id="input-control-date-picker" />
+  </div>
+
+  <div class="logo">
+    <a href="https://github.com/CodeforLeipzig/rallymap" alt="Quellcode"><img class="lab-logo"
+        src="https://codefor.de/labs/hexagon/CodeFor-leipzig.svg" alt="Logo OK Lab Leipzig"></a>
+  </div>
+
+  <script src="https://unpkg.com/maplibre-gl@4.1.2/dist/maplibre-gl.js" crossorigin="anonymous"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/moment.js/2.29.4/moment.min.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/moment.js/2.29.4/locale/de.min.js"></script>
 
@@ -69,82 +72,317 @@
     moment.locale('de');
 
     var rallies = [];
-    var ralliesLayerGroup = L.layerGroup();
 
-    var map = L.map('map', { zoomControl: false }).setView([51.3406321, 12.3747329], 13);
-
-    L.control.zoom({
-      position: 'bottomleft'
-    }).addTo(map);
-
-    L.tileLayer('https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png',
-      {
-        attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> &copy; <a href="https://carto.com/attributions">CARTO</a>'
-      }
-    ).addTo(map);
-
-    var logo = L.control();
-    logo.onAdd = function (map) {
-      this._div = L.DomUtil.create('div', 'logo');
-      var htmlInner = '<a href="https://github.com/CodeforLeipzig/rallymap" alt="Quellcode"><img class="lab-logo" src="https://codefor.de/labs/hexagon/CodeFor-leipzig.svg" alt="Logo OK Lab Leipzig"></a>'
-      this._div.innerHTML = htmlInner;
-      return this._div;
+    function roadWidth(extra) {
+      return ['interpolate', ['linear'], ['zoom'],
+        5, 0.5 + extra,
+        10, 1 + extra,
+        13, 2.5 + extra,
+        16, 7 + extra,
+        18, 12 + extra
+      ];
     }
-    logo.addTo(map);
 
-    L.control.calendar({
-      onSelectDate: (value) => onSelectDate(value),
-      position: 'topleft',
-      triggerFunctionOnLoad: true
-    }).addTo(this.map);
+    function roadFilter(kinds) {
+      return ['match', ['get', 'kind'], kinds, true, false];
+    }
 
-    function onSelectDate(value) {
-      if (!value) {
-        ralliesLayerGroup.clearLayers();
-        rallies.forEach((rally) => {
-          var rallyLayer = createRallyLayer(rally);
-          ralliesLayerGroup.addLayer(rallyLayer);
-        });
-      }
-      else {
-        var dateSelected = moment(value, "YYYY-MM-DD");
-        ralliesLayerGroup.clearLayers();
-        rallies.forEach((rally) => {
-          var dateRally = moment(rally.features[0].properties.Datum, "D/M/YY");
-          if (dateRally.isSame(dateSelected)) {
-            var rallyLayer = createRallyLayer(rally);
-            ralliesLayerGroup.addLayer(rallyLayer);
+    function placeName() {
+      return ['coalesce', ['get', 'name_de'], ['get', 'name']];
+    }
+
+    // Basemap based on the VersaTiles server of Code for Leipzig
+    // (https://versatiles.codeforleipzig.de, OpenStreetMap data in Shortbread schema,
+    // extract for Leipzig). The absolute tile URL is given explicitly because the
+    // TileJSON of the server contains relative URLs that MapLibre would resolve
+    // against the origin of this page.
+    var baseStyle = {
+      version: 8,
+      glyphs: 'https://versatiles.codeforleipzig.de/assets/glyphs/{fontstack}/{range}.pbf',
+      sources: {
+        osm: {
+          type: 'vector',
+          tiles: ['https://versatiles.codeforleipzig.de/tiles/osm/{z}/{x}/{y}'],
+          minzoom: 0,
+          maxzoom: 14,
+          attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors, Tiles: <a href="https://versatiles.org">VersaTiles</a>'
+        }
+      },
+      layers: [
+        {
+          id: 'background',
+          type: 'background',
+          paint: { 'background-color': '#faf7f2' }
+        },
+        {
+          id: 'ocean',
+          type: 'fill',
+          source: 'osm',
+          'source-layer': 'ocean',
+          paint: { 'fill-color': '#a8d3ea' }
+        },
+        {
+          id: 'water',
+          type: 'fill',
+          source: 'osm',
+          'source-layer': 'water_polygons',
+          paint: { 'fill-color': '#a8d3ea' }
+        },
+        {
+          id: 'water-lines',
+          type: 'line',
+          source: 'osm',
+          'source-layer': 'water_lines',
+          paint: { 'line-color': '#a8d3ea', 'line-width': 1 }
+        },
+        {
+          id: 'land-green',
+          type: 'fill',
+          source: 'osm',
+          'source-layer': 'land',
+          filter: roadFilter(['park', 'grass', 'grassland', 'meadow', 'forest', 'recreation_ground', 'garden',
+            'village_green', 'playground', 'allotments', 'cemetery', 'greenhouse_horticulture', 'plant_nursery',
+            'scrub', 'heath']),
+          paint: { 'fill-color': '#dcebd3' }
+        },
+        {
+          id: 'boundaries',
+          type: 'line',
+          source: 'osm',
+          'source-layer': 'boundaries',
+          filter: ['match', ['get', 'admin_level'], [2, 4, 6], true, false],
+          paint: { 'line-color': '#b0aaa2', 'line-width': 1, 'line-dasharray': [2, 2] }
+        },
+        {
+          id: 'road-casing',
+          type: 'line',
+          source: 'osm',
+          'source-layer': 'streets',
+          filter: roadFilter(['motorway', 'motorway_link', 'trunk', 'trunk_link', 'primary', 'primary_link',
+            'secondary', 'secondary_link', 'tertiary', 'tertiary_link', 'residential', 'unclassified',
+            'living_street', 'pedestrian', 'service', 'road']),
+          paint: { 'line-color': '#cfc8bd', 'line-width': roadWidth(1) }
+        },
+        {
+          id: 'road-motorway',
+          type: 'line',
+          source: 'osm',
+          'source-layer': 'streets',
+          filter: roadFilter(['motorway', 'motorway_link', 'trunk', 'trunk_link']),
+          paint: { 'line-color': '#e892a2', 'line-width': roadWidth(0) }
+        },
+        {
+          id: 'road-primary',
+          type: 'line',
+          source: 'osm',
+          'source-layer': 'streets',
+          filter: roadFilter(['primary', 'primary_link']),
+          paint: { 'line-color': '#fcd6a4', 'line-width': roadWidth(0) }
+        },
+        {
+          id: 'road-secondary',
+          type: 'line',
+          source: 'osm',
+          'source-layer': 'streets',
+          filter: roadFilter(['secondary', 'secondary_link', 'tertiary', 'tertiary_link']),
+          paint: { 'line-color': '#f7fabf', 'line-width': roadWidth(0) }
+        },
+        {
+          id: 'road-residential',
+          type: 'line',
+          source: 'osm',
+          'source-layer': 'streets',
+          filter: roadFilter(['residential', 'unclassified', 'living_street', 'pedestrian', 'service', 'road']),
+          paint: { 'line-color': '#ffffff', 'line-width': roadWidth(0) }
+        },
+        {
+          id: 'rail',
+          type: 'line',
+          source: 'osm',
+          'source-layer': 'streets',
+          filter: roadFilter(['rail']),
+          paint: { 'line-color': '#b0b0b0', 'line-width': 1.5, 'line-dasharray': [2, 2] }
+        },
+        {
+          id: 'tram',
+          type: 'line',
+          source: 'osm',
+          'source-layer': 'streets',
+          filter: roadFilter(['tram']),
+          paint: { 'line-color': '#c0c0c0', 'line-width': 1 }
+        },
+        {
+          id: 'buildings',
+          type: 'fill',
+          source: 'osm',
+          'source-layer': 'buildings',
+          minzoom: 15,
+          paint: { 'fill-color': '#e3ded6' }
+        },
+        {
+          id: 'place-labels-major',
+          type: 'symbol',
+          source: 'osm',
+          'source-layer': 'place_labels',
+          filter: roadFilter(['country', 'state', 'state_capital', 'capital', 'city', 'town', 'municipality',
+            'village', 'county', 'region']),
+          layout: {
+            'text-field': placeName(),
+            'text-font': ['fira_sans_bold'],
+            'text-size': ['interpolate', ['linear'], ['zoom'], 3, 8, 6, 12, 10, 18, 14, 26],
+            'text-allow-overlap': false
+          },
+          paint: {
+            'text-color': '#44403a',
+            'text-halo-color': '#faf7f2',
+            'text-halo-width': 1
           }
-        });
-      }
-      ralliesLayerGroup.addTo(map);
+        },
+        {
+          id: 'place-labels-minor',
+          type: 'symbol',
+          source: 'osm',
+          'source-layer': 'place_labels',
+          filter: roadFilter(['suburb', 'neighbourhood', 'quarter']),
+          layout: {
+            'text-field': placeName(),
+            'text-font': ['fira_sans_regular'],
+            'text-size': ['interpolate', ['linear'], ['zoom'], 10, 9, 13, 12, 16, 16],
+            'text-allow-overlap': false
+          },
+          paint: {
+            'text-color': '#6b665e',
+            'text-halo-color': '#faf7f2',
+            'text-halo-width': 1
+          }
+        },
+        {
+          id: 'street-labels',
+          type: 'symbol',
+          source: 'osm',
+          'source-layer': 'street_labels',
+          minzoom: 12,
+          filter: ['!=', ['get', 'kind'], 'rail'],
+          layout: {
+            'text-field': placeName(),
+            'text-font': ['fira_sans_regular'],
+            'text-size': 10,
+            'symbol-placement': 'line'
+          },
+          paint: {
+            'text-color': '#7a756c',
+            'text-halo-color': '#faf7f2',
+            'text-halo-width': 1
+          }
+        },
+        {
+          id: 'water-labels',
+          type: 'symbol',
+          source: 'osm',
+          'source-layer': 'water_polygons_labels',
+          minzoom: 9,
+          layout: {
+            'text-field': placeName(),
+            'text-font': ['fira_sans_regular'],
+            'text-size': 11
+          },
+          paint: { 'text-color': '#5b8fa8' }
+        }
+      ]
     };
 
-    function createRallyLayer(rally) {
-      var rallyLayer = L.geoJSON(rally, {
-        style: (feature) => {
-          return {
-            color: rally.features[0].properties.colorHex,
-            weight: 5,
-            opacity: 0.8
-          };
-        },
+    var map = new maplibregl.Map({
+      container: 'map',
+      center: [12.3747329, 51.3406321],
+      zoom: 13,
+      maxZoom: 18,
+      attributionControl: false,
+      style: baseStyle
+    });
+
+    map.addControl(new maplibregl.NavigationControl(), 'bottom-left');
+    map.addControl(new maplibregl.AttributionControl({ compact: true }), 'top-right');
+
+    // Combine all rallies into a single GeoJSON FeatureCollection and normalize
+    // the German date (D/M/YY) to an ISO date (YYYY-MM-DD) for filtering.
+    var rallyFeatures = [];
+    rallies.forEach(function (rally) {
+      var dateISO = moment(rally.features[0].properties.Datum, 'D/M/YY').format('YYYY-MM-DD');
+      rally.features.forEach(function (feature) {
+        feature.properties.dateISO = dateISO;
+        rallyFeatures.push(feature);
       });
-      rallyLayer.bindPopup(function (layer) {
-        return rallyInfo(layer);
+    });
+    var rallyData = { type: 'FeatureCollection', features: rallyFeatures };
+
+    var lineGeometryFilter = ['match', ['geometry-type'], ['LineString', 'MultiLineString'], true, false];
+    var pointGeometryFilter = ['==', ['geometry-type'], 'Point'];
+
+    map.on('load', function () {
+      map.addSource('rallies', { type: 'geojson', data: rallyData });
+
+      map.addLayer({
+        id: 'rallies-lines',
+        type: 'line',
+        source: 'rallies',
+        filter: lineGeometryFilter,
+        paint: {
+          'line-color': ['get', 'colorHex'],
+          'line-width': 5,
+          'line-opacity': 0.8
+        }
       });
-      return rallyLayer;
+
+      map.addLayer({
+        id: 'rallies-points',
+        type: 'circle',
+        source: 'rallies',
+        filter: pointGeometryFilter,
+        paint: {
+          'circle-color': ['get', 'colorHex'],
+          'circle-radius': 8,
+          'circle-opacity': 0.8,
+          'circle-stroke-color': '#ffffff',
+          'circle-stroke-width': 2
+        }
+      });
+
+      ['rallies-lines', 'rallies-points'].forEach(function (layerId) {
+        map.on('click', layerId, function (event) {
+          new maplibregl.Popup()
+            .setLngLat(event.lngLat)
+            .setHTML(rallyInfo(event.features[0]))
+            .addTo(map);
+        });
+        map.on('mouseenter', layerId, function () {
+          map.getCanvas().style.cursor = 'pointer';
+        });
+        map.on('mouseleave', layerId, function () {
+          map.getCanvas().style.cursor = '';
+        });
+      });
+    });
+
+    function onSelectDate(value) {
+      var dateFilter = value ? ['==', ['get', 'dateISO'], value] : null;
+      map.setFilter('rallies-lines', dateFilter ? ['all', lineGeometryFilter, dateFilter] : lineGeometryFilter);
+      map.setFilter('rallies-points', dateFilter ? ['all', pointGeometryFilter, dateFilter] : pointGeometryFilter);
     }
 
-    function rallyInfo(layer) {
+    document.getElementById('input-control-date-picker').addEventListener('change', function (event) {
+      onSelectDate(event.target.value);
+    });
+
+    function rallyInfo(feature) {
+      var properties = feature.properties;
       var htmlInner = '<p>';
-      htmlInner += '<h3>' + layer.feature.properties['Thema/Motto'] + '</h3>';
-      htmlInner += '<b>📅 Datum:</b> ' + moment(layer.feature.properties['Datum'], 'D/M/YY').format('LL') + '<br/>';
-      htmlInner += '<b>⏰ Uhrzeit:</b> ' + layer.feature.properties['angezeigte Zeit (von; bis)'] + '<br/>';
-      htmlInner += '<b>📣 Veranstalter:</b> ' + layer.feature.properties['Veranstalter'] + '<br/>';
-      htmlInner += '<b>🧭 Art:</b> ' + layer.feature.properties['Art'] + '<br/>';
-      htmlInner += '<b>📍 Ort/Route:</b> ' + layer.feature.properties['angezeigter Ort / Route'] + '<br/>';
-      htmlInner += '<b>👥 Teilnehmer:</b> ' + layer.feature.properties['Teilnehmer angezeigt'] + '<br/>';
+      htmlInner += '<h3>' + properties['Thema/Motto'] + '</h3>';
+      htmlInner += '<b>📅 Datum:</b> ' + moment(properties['Datum'], 'D/M/YY').format('LL') + '<br/>';
+      htmlInner += '<b>⏰ Uhrzeit:</b> ' + properties['angezeigte Zeit (von; bis)'] + '<br/>';
+      htmlInner += '<b>📣 Veranstalter:</b> ' + properties['Veranstalter'] + '<br/>';
+      htmlInner += '<b>🧭 Art:</b> ' + properties['Art'] + '<br/>';
+      htmlInner += '<b>📍 Ort/Route:</b> ' + properties['angezeigter Ort / Route'] + '<br/>';
+      htmlInner += '<b>👥 Teilnehmer:</b> ' + properties['Teilnehmer angezeigt'] + '<br/>';
       htmlInner += '</p>';
       return htmlInner;
     }
